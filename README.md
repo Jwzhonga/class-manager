@@ -2,10 +2,10 @@
 
 中职班级综合管理 Web 系统，用于班主任日常管理工作。涵盖学生信息管理、每日考勤、成绩分析、实训记录、班级课表、教师课表、座位安排、处分管理、违纪记录、班费收支、沟通记录（家访/家校沟通/学生谈话）、学期管理等核心功能。支持多用户独立数据库，所有数据本地存储，无需联网。
 
-**版本**: v1.1.3  
+**版本**: v1.1.4  
 **作者**: 万钟  
 **源码**: https://github.com/Jwzhonga/class-manager  
-**下载**: https://github.com/Jwzhonga/class-manager/releases/tag/v1.1.3  
+**下载**: https://github.com/Jwzhonga/class-manager/releases/tag/v1.1.4  
 
 ---
 
@@ -43,6 +43,16 @@ python3 -c "from waitress import serve; from app import app; serve(app, host='0.
 ---
 
 # 更新日志
+
+## v1.1.4 (2026-08-25)
+
+### ✨ 新功能
+- **记住上次学期**：切换学期后自动记录，下次登录默认进入上次使用的学期（复用 `is_current` 标记，无需新表）
+- **学生管理新增「宿舍号」统计卡片**（位于户籍地右侧）：按宿舍号分组显示人数徽章，点击可筛选该宿舍学生；末尾固定显示通校生人数
+
+### 🐛 Bug 修复
+- **座位拖拽排座失效（重要）**：v1.1.1 XSS 加固将模板内嵌字符串改为 `|tojson` 后，其输出的双引号与 HTML 属性双引号冲突，导致 `ondragstart` 等内联事件属性被截断、JS 语法错误、拖拽完全无反应 → 属性内嵌处统一加 `|forceescape`。**同类问题一并修复**：学生删除确认、学期重命名、备份恢复、处分编辑、科目删除按钮（共 7 处模板）
+- **Windows 启动脚本跑不起来**：`启动_Windows.bat` 手写依赖列表缺失 `cryptography`（顶层 import 必崩）等包 → 改用 `pip install -r requirements.txt`（已补 `waitress`）；增加依赖预检、app.py 语法检查、启动后端口轮询验证与失败诊断提示
 
 ## v1.1.3 (2026-08-21)
 

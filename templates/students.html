@@ -183,7 +183,7 @@
 
 <!-- 详细统计行 -->
 <div class="row g-2 mb-3">
-    <div class="col-md-6">
+    <div class="col-md-4">
         <div class="card h-100">
             <div class="card-body p-2">
                 <small class="text-muted"><i class="fas fa-calendar-alt"></i> 年龄分布（平均{{ stats.avg_age }}岁 最大{{ stats.max_age }} 最小{{ stats.min_age }}）</small>
@@ -204,7 +204,7 @@
             </div>
         </div>
     </div>
-    <div class="col-md-6">
+    <div class="col-md-4">
         <div class="card h-100">
             <div class="card-body p-2">
                 <small class="text-muted"><i class="fas fa-map-marker-alt"></i> 户籍地</small>
@@ -214,6 +214,23 @@
                         <span class="badge bg-light text-dark me-1 mb-1">{{ name }} <strong>{{ count }}</strong>人</span>
                     </a>
                     {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card h-100">
+            <div class="card-body p-2">
+                <small class="text-muted"><i class="fas fa-bed"></i> 宿舍号</small>
+                <div class="mt-1" style="font-size:12px">
+                    {% for dorm, count in stats.dormitories %}
+                    <a href="/students?filter=dorm&value={{ dorm }}" class="text-decoration-none">
+                        <span class="badge bg-light text-dark me-1 mb-1">{{ dorm }} <strong>{{ count }}</strong>人</span>
+                    </a>
+                    {% endfor %}
+                    <a href="/students?filter=day" class="text-decoration-none">
+                        <span class="badge bg-light text-secondary me-1 mb-1">通校生 <strong>{{ stats.day_count }}</strong>人</span>
+                    </a>
                 </div>
             </div>
         </div>
@@ -312,7 +329,7 @@
                         <td style="white-space:pre-wrap;word-break:break-word;font-size:12px" data-label="住址">{{ s.address }}</td>
                         <td style="white-space:nowrap" data-label="操作">
                             <a href="/students/{{ s.id }}/edit" class="btn btn-sm btn-outline-primary" title="编辑" style="padding:2px 6px;font-size:11px"><i class="fas fa-edit"></i></a>
-                            <a href="#" class="btn btn-sm btn-outline-danger" title="删除" onclick="return postDelete('/students/{{ s.id }}/delete', {{ ('确定删除 ' ~ s.name ~ '?')|tojson }})" style="padding:2px 6px;font-size:11px"><i class="fas fa-trash"></i></a>
+                            <a href="#" class="btn btn-sm btn-outline-danger" title="删除" onclick="return postDelete('/students/{{ s.id }}/delete', {{ ('确定删除 ' ~ s.name ~ '?')|tojson|forceescape }})" style="padding:2px 6px;font-size:11px"><i class="fas fa-trash"></i></a>
                         </td>
                     </tr>
                     {% else %}

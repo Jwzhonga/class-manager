@@ -799,7 +799,7 @@
                             {{ s.name }}
                         </button>
                     </form>
-                    <a href="#" onclick="showRenameSemester({{ s.id }},{{ s.name|tojson }});return false" style="color:var(--sd-footer-text);font-size:10px" title="重命名"><i class="fas fa-edit"></i></a>
+                    <a href="#" onclick="showRenameSemester({{ s.id }},{{ s.name|tojson|forceescape }});return false" style="color:var(--sd-footer-text);font-size:10px" title="重命名"><i class="fas fa-edit"></i></a>
                     {% if semesters|length > 1 %}
                     <a href="#" onclick="confirmDelSemester({{ s.id }});return false" style="color:#ff6666;font-size:10px" title="删除"><i class="fas fa-times"></i></a>
                     {% endif %}

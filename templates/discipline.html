@@ -120,7 +120,7 @@
                                     <a href="#" class="btn btn-sm btn-outline-danger" onclick="return postDelete('/discipline/{{ r.id }}/delete', '删除此处分记录？')">
                                         <i class="fas fa-trash"></i>
                                     </a>
-                                    <button class="btn btn-sm btn-outline-primary" onclick="editDiscipline({{ r.id }}, {{ r.student.name|tojson }}, {{ r.incident_date|tojson }}, {{ r.location|tojson }}, {{ r.reason|tojson }}, {{ r.punishment|tojson }}, {{ r.notes|tojson }})">
+                                    <button class="btn btn-sm btn-outline-primary" onclick="editDiscipline({{ r.id }}, {{ r.student.name|tojson|forceescape }}, {{ r.incident_date|tojson|forceescape }}, {{ r.location|tojson|forceescape }}, {{ r.reason|tojson|forceescape }}, {{ r.punishment|tojson|forceescape }}, {{ r.notes|tojson|forceescape }})">
                                         <i class="fas fa-edit"></i>
                                     </button>
                                 </td>

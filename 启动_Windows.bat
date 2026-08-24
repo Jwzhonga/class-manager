@@ -88,18 +88,38 @@ if not exist "venv\Scripts\python.exe" (
     )
 )
 
-:: ---------- Install dependencies ----------
-venv\Scripts\python -c "import flask" >nul 2>&1
+:: ---------- Install dependencies (requirements.txt 为准，含 cryptography/docx 等) ----------
+venv\Scripts\python -c "import flask, flask_sqlalchemy, cryptography, openpyxl, xlrd" >nul 2>&1
 if %errorlevel% neq 0 (
     echo.
-    echo [3/4] Installing dependencies...
-    venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ flask flask-sqlalchemy openpyxl xlrd reportlab matplotlib pillow
+    echo [3/4] Installing dependencies (may take a few minutes)...
+    venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ -r requirements.txt
+    if %errorlevel% neq 0 (
+        echo.
+        echo [ERROR] Failed to install dependencies.
+        echo Please check your network and try again.
+        echo If the error mentions "Could not find a version", run:
+        echo   venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ --upgrade pip
+        pause
+        exit /b 1
+    )
 )
 
-:: Verify installation
-venv\Scripts\python -c "import flask; import flask_sqlalchemy; import openpyxl; import xlrd; import reportlab; import matplotlib; import PIL" >nul 2>&1
+:: ---------- Verify critical dependencies ----------
+echo.
+echo Checking dependencies...
+venv\Scripts\python -c "import flask; import flask_sqlalchemy; import cryptography; import openpyxl; import xlrd" >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [ERROR] Failed to install dependencies.
+    echo [ERROR] Critical dependencies missing. Run:
+    echo   venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ -r requirements.txt
+    pause
+    exit /b 1
+)
+
+:: ---------- Syntax check ----------
+venv\Scripts\python -c "import py_compile; py_compile.compile('app.py', doraise=True)" >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [ERROR] app.py has syntax errors. The program file may be damaged.
     pause
     exit /b 1
 )
@@ -112,20 +132,38 @@ if not exist "static\uploads" mkdir static\uploads
 echo.
 echo [4/4] Starting server in background...
 echo.
-echo ========================================
-echo   Server is running in background
-echo   Open browser to: http://localhost:5800
-echo   Login: admin / admin123
-echo   Close this window safely - server keeps running
-echo   To stop: double-click stop_server.bat
-echo ========================================
 
-:: Run in background with pythonw (no console window)
+:: 启动后台服务（pythonw 无控制台窗口；日志写入 server.log）
 start /b "" "venv\Scripts\pythonw.exe" app.py --port 5800
-echo [OK] Server started on port 5800
-echo.
-echo This window can be closed now.
-echo The server will continue running in the background.
-echo To stop the server, run stop_server.bat
-echo.
+
+:: 等待端口就绪（最多 20 秒）
+set PORT_OK=0
+for /l %%i in (1,1,20) do (
+    timeout /t 1 /nobreak >nul
+    powershell -Command "try{$c=New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1',5800); $c.Close(); exit 0}catch{exit 1}" >nul 2>&1
+    if !errorlevel! equ 0 (
+        set PORT_OK=1
+        goto :port_ok
+    )
+)
+:port_ok
+if "%PORT_OK%"=="1" (
+    echo.
+    echo ========================================
+    echo   Server is running!
+    echo   Open browser to: http://localhost:5800
+    echo   Login: admin / admin123
+    echo   Close this window safely - server keeps running
+    echo   To stop: double-click stop_server.bat
+    echo ========================================
+) else (
+    echo.
+    echo [WARNING] Server did not respond within 20 seconds.
+    echo Please check:
+    echo   1. Port 5800 is occupied by another program? Run stop_server.bat first.
+    echo   2. Run this command in this window to see the real error:
+    echo      venv\Scripts\python app.py --port 5800
+    echo      (keep that window open while using the system; errors will show here)
+    echo.
+)
 pause

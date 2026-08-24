@@ -1173,6 +1173,13 @@ def semester_set():
     sem_id = request.form.get('semester_id', type=int)
     if sem_id and db.session.get(Semester, sem_id):
         session['semester_id'] = sem_id
+        # v1.1.4：记住本次选择，下次登录默认进入该学期
+        try:
+            Semester.query.update({Semester.is_current: False})
+            db.session.get(Semester, sem_id).is_current = True
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
     return redirect(request.referrer or url_for('index'))
 
 
@@ -1187,9 +1194,15 @@ def semester_add():
             end_year = int(start_year) + 1
             name = f'{start_year}-{end_year}学年度第{sem_num}学期'
             s = Semester(name=name, start_date=date.fromisoformat(start),
-                         end_date=date.fromisoformat(end), is_current=False)
+                         end_date=date.fromisoformat(end), is_current=True)
             db.session.add(s)
             db.session.commit()
+            # v1.1.4：记住本次选择，新学期的 is_current 唯一置真（其余学期清除）
+            try:
+                Semester.query.filter(Semester.id != s.id).update({Semester.is_current: False})
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
             session['semester_id'] = s.id
             # ── v1.1.2：继承学期学生（仅复制 Student 表，源学期数据不受影响）──
             # 独立 try：继承失败不影响学期创建结果提示
@@ -1530,6 +1543,10 @@ def student_list():
         all_s = students_query.all()  # H9：复用带学期过滤的查询
         filtered = [s for s in all_s if get_region_from_idcard(s.id_card) == filter_value]
         students_query = filtered if filtered else Student.query.filter_by(id=0)
+    elif filter_type == 'dorm':
+        # v1.1.4：按宿舍号筛选住校生
+        students_query = students_query.filter(Student.live_mode == '住校',
+                                               Student.dormitory == filter_value)
 
     if isinstance(students_query, list):
         students = students_query
@@ -1596,6 +1613,14 @@ def student_list():
     regions = sorted(region_counts.items(), key=lambda x: -x[1])[:10]
     regions = [(name, name, count) for name, count in regions]
 
+    # v1.1.4：宿舍号统计（住校生按宿舍号分组，走读=通校生）
+    dorm_counts = {}
+    for s in all_students:
+        if s.live_mode == '住校' and s.dormitory and s.dormitory.strip():
+            dorm = s.dormitory.strip()
+            dorm_counts[dorm] = dorm_counts.get(dorm, 0) + 1
+    dormitories = sorted(dorm_counts.items(), key=lambda x: (-x[1], x[0]))
+
     stats = {
         'total': total,
         'display_count': display_count,
@@ -1617,6 +1642,7 @@ def student_list():
         'max_age': max_age,
         'min_age': min_age,
         'regions': regions,
+        'dormitories': dormitories,
     }
 
     return render_template('students.html', students=students, stats=stats,

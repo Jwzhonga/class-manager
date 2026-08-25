@@ -93,12 +93,12 @@ venv\Scripts\python -c "import flask, flask_sqlalchemy, cryptography, openpyxl, 
 if %errorlevel% neq 0 (
     echo.
     echo [3/4] Installing dependencies (may take a few minutes)...
-    venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ -r requirements.txt
+    venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ --timeout 60 -r requirements.txt
     if %errorlevel% neq 0 (
         echo.
         echo [ERROR] Failed to install dependencies.
-        echo Please check your network and try again.
-        echo If the error mentions "Could not find a version", run:
+        echo Please check the error messages above ^(usually network or pip issues^).
+        echo If it mentions "Could not find a version", run:
         echo   venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ --upgrade pip
         pause
         exit /b 1
@@ -159,11 +159,16 @@ if "%PORT_OK%"=="1" (
 ) else (
     echo.
     echo [WARNING] Server did not respond within 20 seconds.
-    echo Please check:
-    echo   1. Port 5800 is occupied by another program? Run stop_server.bat first.
-    echo   2. Run this command in this window to see the real error:
-    echo      venv\Scripts\python app.py --port 5800
-    echo      (keep that window open while using the system; errors will show here)
+    echo.
+    echo Possible causes, check in order:
+    echo   1. An old instance is still running on port 5800 - run stop_server.bat first
+    echo      then start again.
+    echo   2. Python could not start app.py. Run this command in this window
+    echo      to see the real error message:
+    echo        venv\Scripts\python app.py --port 5800
+    echo      ^(keep that window open while using the system^)
+    echo   3. Dependencies not fully installed. Run:
+    echo        venv\Scripts\pip install -i https://pypi.tuna.tsinghua.edu.cn/simple/ --timeout 60 -r requirements.txt
     echo.
 )
 pause

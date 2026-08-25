@@ -8,7 +8,7 @@
         <a href="/communication/export/visit-docx" class="btn btn-sm btn-outline-primary" title="导出家访信息收集表（Word，一人一表）"><i class="fas fa-file-word"></i> 导出记录表</a>
         <a href="/communication/export/visit-xlsx" class="btn btn-sm btn-outline-success" title="导出大家访情况统计表（Excel）"><i class="fas fa-file-excel"></i> 导出统计表</a>
         {% endif %}
-        <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#commModal" onclick="setCommType('{{ current_type }}')">
+        <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#commModal" onclick="setCommType({{ current_type|tojson|forceescape }})">
             <i class="fas fa-plus"></i> 新增记录
         </button>
     </span>
@@ -450,7 +450,7 @@ function updateRecFileList() {
         var badge = document.createElement('span');
         badge.className = 'badge bg-danger-subtle text-danger-emphasis rounded-pill';
         badge.style.fontWeight = '500';
-        badge.innerHTML = '🎤 ' + input.files[i].name;
+        badge.textContent = '🎤 ' + input.files[i].name;
         list.appendChild(badge);
     }
 }

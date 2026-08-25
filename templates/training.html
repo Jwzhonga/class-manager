@@ -164,6 +164,12 @@
 </div>
 
 <script>
+// v1.1.4：HTML 转义助手（防 innerHTML 拼接注入）
+function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+}
 function onSelectorChange(source) {
     const stuSelect = document.getElementById('stuSelect');
     const groupSelect = document.getElementById('groupSelect');
@@ -201,7 +207,7 @@ function showLatest() {
         info.style.display = 'block';
         info.className = 'alert alert-info py-1 px-2 mt-2';
         info.innerHTML = '<small><i class="fas fa-info-circle"></i> 上次记录：' +
-            data.date + ' 成绩 <strong>' + data.score + '</strong> 评价：' + data.quality +
+            data.date + ' 成绩 <strong>' + data.score + '</strong> 评价：' + escHtml(data.quality) +
             ' <a href="/training/stats" class="ms-2">查看详情</a></small>';
     } else {
         info.style.display = 'block';
@@ -213,10 +219,10 @@ function showLatest() {
 // 将 latest_map 注入到前端
 window.latestMap = {
 {% for key, r in latest_map.items() %}
-'{{ key }}': {
-    date: '{{ r.completion_date.isoformat() }}',
+{{ key|tojson }}: {
+    date: {{ r.completion_date.isoformat()|tojson }},
     score: {{ r.score }},
-    quality: '{{ r.quality_notes }}'
+    quality: {{ r.quality_notes|tojson }}
 },
 {% endfor %}
 };

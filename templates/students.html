@@ -224,7 +224,7 @@
                 <small class="text-muted"><i class="fas fa-bed"></i> 宿舍号</small>
                 <div class="mt-1" style="font-size:12px">
                     {% for dorm, count in stats.dormitories %}
-                    <a href="/students?filter=dorm&value={{ dorm }}" class="text-decoration-none">
+                    <a href="/students?filter=dorm&value={{ dorm|urlencode }}" class="text-decoration-none">
                         <span class="badge bg-light text-dark me-1 mb-1">{{ dorm }} <strong>{{ count }}</strong>人</span>
                     </a>
                     {% endfor %}

@@ -54,6 +54,13 @@ python3 -c "from waitress import serve; from app import app; serve(app, host='0.
 - **座位拖拽排座失效（重要）**：v1.1.1 XSS 加固将模板内嵌字符串改为 `|tojson` 后，其输出的双引号与 HTML 属性双引号冲突，导致 `ondragstart` 等内联事件属性被截断、JS 语法错误、拖拽完全无反应 → 属性内嵌处统一加 `|forceescape`。**同类问题一并修复**：学生删除确认、学期重命名、备份恢复、处分编辑、科目删除按钮（共 7 处模板）
 - **Windows 启动脚本跑不起来**：`启动_Windows.bat` 手写依赖列表缺失 `cryptography`（顶层 import 必崩）等包 → 改用 `pip install -r requirements.txt`（已补 `waitress`）；增加依赖预检、app.py 语法检查、启动后端口轮询验证与失败诊断提示
 
+### 🔒 安全加固（deepseek-v4-pro 全量校验修复）
+- **上传附件免登录直出**（P1）：考勤图/处分图/班费凭据/沟通附件/课表图存于 `static/uploads/` 可被未登录者直接下载 → `/static/uploads/` 路径要求登录（CSS/JS 仍免登录）
+- **模板单引号拼接 XSS 漏网 7 处**（P1）：seat 弹窗选学生、training 实训评价（script 块注入 + innerHTML 拼接）、任课删除学生/科目、实训分组删除、教师课表删除的确认框仍用 `'{{ name }}'` 拼接 → 统一 `tojson|forceescape` + escHtml
+- **旧备份恢复后缺列 500**（P1）：`_migrate_db_schema` 迁移覆盖不全 → 统一委托 `_run_alter_migrations`
+- **任课删除按钮失效**（P1，嵌套 form）：删除表单嵌套在成绩保存表单内被浏览器忽略，点击实为保存成绩 → 改用 HTML5 `form` 属性关联独立表单，实测删除生效
+- 其他：logout 改 POST（防登出 CSRF）、登录限流加锁、TeachingGrade 级联清理（3 处）、seat_swap 学期归属校验、违纪添加学生校验（防 500）、处分删除清理物理图片、快捷编辑学期归属校验、communication 反射 XSS 修复、备份删除确认转义、宿舍筛选链接 URL 编码、拖拽取消状态清理、默认密码登录提醒
+
 ## v1.1.3 (2026-08-21)
 
 ### 🐛 Bug 修复

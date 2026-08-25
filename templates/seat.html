@@ -87,6 +87,7 @@
                          data-seat-id="{{ cell.seat.id }}"
                          draggable="true"
                          ondragstart="onDragStart(event, {{ cell.seat.id }}, {{ (cell.student.name if cell.student else '')|tojson|forceescape }})"
+                         ondragend="onDragEnd(event)"
                          ondragover="onDragOver(event)"
                          ondragleave="onDragLeave(event)"
                          ondrop="onDrop(event, {{ cell.seat.id }})"
@@ -116,6 +117,7 @@
     <div class="unassigned-item"
          draggable="true"
          ondragstart="onUnassignedDragStart(event, {{ s.id }}, {{ s.name|tojson|forceescape }})"
+         ondragend="onDragEnd(event)"
          data-student-id="{{ s.id }}"
          data-student-name="{{ s.name }}">
         {{ s.name }}
@@ -136,7 +138,7 @@
         </div>
         <div id="studentList">
             {% for s in unassigned_students %}
-            <div class="student-option" onclick="assignStudent({{ s.id }}, '{{ s.name }}')">
+            <div class="student-option" onclick="assignStudent({{ s.id }}, {{ s.name|tojson|forceescape }})">
                 {{ s.name }}
             </div>
             {% endfor %}
@@ -180,6 +182,13 @@ function onDragOver(e) {
 
 function onDragLeave(e) {
     e.currentTarget.classList.remove('drag-over');
+}
+
+// 拖拽取消/结束时清理状态（v1.1.4）
+function onDragEnd(e) {
+    dragData = null;
+    document.querySelectorAll('.dragging').forEach(function (el) { el.classList.remove('dragging'); });
+    document.querySelectorAll('.drag-over').forEach(function (el) { el.classList.remove('drag-over'); });
 }
 
 function onDrop(e, targetSeat) {

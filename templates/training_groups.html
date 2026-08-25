@@ -65,7 +65,7 @@
                         <button class="btn btn-sm btn-outline-primary flex-grow-1" data-bs-toggle="modal" data-bs-target="#studentModal{{ g.id }}">
                             <i class="fas fa-user-plus"></i> 添加成员
                         </button>
-                        <form method="post" action="/training/groups/{{ g.id }}/delete" onsubmit="return confirm('确定删除分组「{{ g.name }}」吗？组内学生的历史实训记录不受影响。')">
+                        <form method="post" action="/training/groups/{{ g.id }}/delete" onsubmit="return confirm({{ ('确定删除分组「' ~ g.name ~ '」吗？组内学生的历史实训记录不受影响。')|tojson|forceescape }})">
                             <button type="submit" class="btn btn-sm btn-outline-danger"><i class="fas fa-trash"></i></button>
                         </form>
                     </div>

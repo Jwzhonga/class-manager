@@ -54,7 +54,7 @@
                 {% for r in records %}
                 <a class="ts-teacher-btn {% if selected and selected.id == r.id %}active{% endif %}" href="/schedule/teachers?id={{ r.id }}">
                     <span><i class="fas fa-chalkboard-teacher"></i> {{ r.teacher_name }}</span>
-                    <form method="post" action="/schedule/teachers/{{ r.id }}/delete" class="d-inline m-0" onsubmit="return confirm('确认删除教师「{{ r.teacher_name }}」的课表？')">
+                    <form method="post" action="/schedule/teachers/{{ r.id }}/delete" class="d-inline m-0" onsubmit="return confirm({{ ('确认删除教师「' ~ r.teacher_name ~ '」的课表？')|tojson|forceescape }})">
                         <button type="submit" class="ts-del" title="删除"><i class="fas fa-trash"></i></button>
                     </form>
                 </a>

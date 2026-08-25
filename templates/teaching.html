@@ -55,12 +55,10 @@
                         {% else %}-{% endif %}
                     </td>
                     <td>
-                        <form method="post" action="{{ url_for('teaching_student_delete', course_id=subject.id, id=s.id) }}"
-                              style="display:inline" onsubmit="return confirm('确定要删除学生「{{ s.name }}」吗？')">
-                            <button type="submit" class="btn btn-sm btn-outline-danger">
-                                <i class="fas fa-trash"></i> 删除
-                            </button>
-                        </form>
+                        <!-- v1.1.4：删除按钮用 form 属性关联（原嵌套 form 被浏览器忽略导致删除失效） -->
+                        <button type="submit" form="delStuForm{{ s.id }}" class="btn btn-sm btn-outline-danger">
+                            <i class="fas fa-trash"></i> 删除
+                        </button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -76,6 +74,10 @@
             <p>该科目暂无学生，请点击「导入学生」添加</p>
         </div>
         {% endif %}
+        {% for s in students %}
+        <form id="delStuForm{{ s.id }}" method="post" action="{{ url_for('teaching_student_delete', course_id=subject.id, id=s.id) }}"
+              onsubmit="return confirm({{ ('确定要删除学生「' ~ s.name ~ '」吗？')|tojson|forceescape }})" style="display:none"></form>
+        {% endfor %}
     </div>
 </div>
 
@@ -163,7 +165,7 @@ function showImportModal() {
                     </div>
                     <div class="mt-2 d-flex gap-1">
                         <form method="post" action="{{ url_for('teaching_delete_course', id=item.subject.id) }}"
-                              onsubmit="return confirm('确定要删除科目「{{ item.subject.name }}」及其所有关联学生吗？')"
+                              onsubmit="return confirm({{ ('确定要删除科目「' ~ item.subject.name ~ '」及其所有关联学生吗？')|tojson|forceescape }})"
                               style="display:inline">
                             <button type="submit" class="btn btn-sm btn-outline-danger">
                                 <i class="fas fa-trash"></i>

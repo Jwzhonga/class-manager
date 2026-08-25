@@ -222,29 +222,33 @@ def csrf_protect():
             return redirect(request.referrer or url_for('index'))
 
 
-# 登录失败限流（M3：内存计数，进程内生效）
+# 登录失败限流（M3：内存计数，进程内生效；v1.1.4 加锁保证多线程下计数原子性）
 _login_attempts = {}
+_login_attempts_lock = threading.Lock()
 
 
 def _login_throttled(ip):
     now = time.time()
-    rec = _login_attempts.get(ip)
-    if rec and rec['count'] >= 5 and now - rec['first'] < 300:
-        return True
+    with _login_attempts_lock:
+        rec = _login_attempts.get(ip)
+        if rec and rec['count'] >= 5 and now - rec['first'] < 300:
+            return True
     return False
 
 
 def _login_fail(ip):
     now = time.time()
-    rec = _login_attempts.get(ip)
-    if not rec or now - rec['first'] > 300:
-        _login_attempts[ip] = {'count': 1, 'first': now}
-    else:
-        rec['count'] += 1
+    with _login_attempts_lock:
+        rec = _login_attempts.get(ip)
+        if not rec or now - rec['first'] > 300:
+            _login_attempts[ip] = {'count': 1, 'first': now}
+        else:
+            rec['count'] += 1
 
 
 def _login_ok(ip):
-    _login_attempts.pop(ip, None)
+    with _login_attempts_lock:
+        _login_attempts.pop(ip, None)
 
 ALLOWED_IMAGE_EXTENSIONS = {'jpg', 'jpeg', 'png', 'gif', 'webp'}
 ALLOWED_EXCEL_EXTENSIONS = {'xls', 'xlsx'}
@@ -301,6 +305,13 @@ PUBLIC_ROUTES = {'login', 'register', 'logout', 'static'}
 @app.before_request
 def check_login():
     if request.endpoint == 'static':
+        # v1.1.4：uploads 内为上传附件（考勤图/处分图/班费凭据/沟通附件/课表图），
+        # 要求登录才能访问，防止多用户环境下敏感附件被未登录者直接下载；
+        # CSS/JS/字体等静态资源仍免登录（fnOS iframe 内嵌依赖）
+        if request.path.startswith('/static/uploads/'):
+            if 'user_id' not in session:
+                flash('请先登录')
+                return redirect(url_for('login'))
         return
     # 整个请求生命周期持有数据库切换锁（除静态资源外），
     # 确保多线程 waitress 下每个请求独占数据库引擎，杜绝跨用户串库
@@ -1115,6 +1126,9 @@ def login():
             # 登录成功后切换到用户自己的业务数据库
             switch_to_user_db(user.id)
             flash(f'欢迎回来，{user.username}')
+            # v1.1.4：默认管理员弱口令提醒（默认密码 admin123 为用户要求保留，仅提示改密）
+            if user.username == 'admin' and user.check_password('admin123'):
+                flash('⚠️ 您仍在使用默认管理员密码 admin123，请尽快修改（系统暂无改密入口，可联系管理员或新建账号使用）')
             return redirect(url_for('index'))
         _login_fail(client_ip)
         flash('用户名或密码错误')
@@ -1161,7 +1175,7 @@ def register():
     return render_template('register.html')
 
 
-@app.route('/logout')
+@app.route('/logout', methods=['POST'])
 def logout():
     session.clear()
     flash('已退出登录')
@@ -1261,6 +1275,10 @@ def student_quick_edit():
     field = request.form.get('field', '')
     value = request.form.get('value', '')
     student = db.get_or_404(Student, sid)
+    # v1.1.4：校验学生属于当前学期（防跨学期修改）
+    sem_id = get_current_semester_id()
+    if sem_id and student.semester_id != sem_id:
+        return jsonify({'ok': False, 'error': '学生不属于当前学期'})
     ALLOWED_FIELDS = {'live_mode', 'poverty_status', 'dormitory', 'ethnic', 'residence_type', 'phone', 'parent_phone'}
     if field not in ALLOWED_FIELDS:
         return jsonify({'ok': False, 'error': '不允许修改该字段'})
@@ -1305,6 +1323,10 @@ def student_batch_delete():
                     _safe_remove(os.path.join(BASE_DIR, 'static'), a.image_path)
                 Attendance.query.filter_by(student_id=s.id).delete()
                 Grade.query.filter_by(student_id=s.id).delete()
+                # v1.1.4：先删 CourseStudent 关联的 TeachingGrade，防孤儿数据
+                cs_ids = [cs.id for cs in CourseStudent.query.filter_by(name=s.name, semester_id=get_current_semester_id()).all()]
+                if cs_ids:
+                    TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
                 CourseStudent.query.filter_by(name=s.name, semester_id=get_current_semester_id()).delete()
                 TrainingRecord.query.filter_by(student_id=s.id).delete()
                 Discipline.query.filter_by(student_id=s.id).delete()
@@ -1740,6 +1762,10 @@ def student_delete(id):
         Discipline.query.filter_by(student_id=id).delete()
         ViolationRecord.query.filter_by(student_id=id).delete()
         SeatAssignment.query.filter_by(student_id=id).delete()
+        # v1.1.4：先删 CourseStudent 关联的 TeachingGrade，防孤儿数据
+        cs_ids = [cs.id for cs in CourseStudent.query.filter_by(name=name, semester_id=get_current_semester_id()).all()]
+        if cs_ids:
+            TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
         CourseStudent.query.filter_by(name=name, semester_id=get_current_semester_id()).delete()
         # 沟通记录：先删附件文件再删记录
         for cr in CommunicationRecord.query.filter_by(student_id=id).all():
@@ -1981,6 +2007,10 @@ def discipline_edit_form():
 @app.route('/discipline/<int:id>/delete', methods=['POST'])
 def discipline_delete(id):
     d = db.get_or_404(Discipline, id)
+    # v1.1.4：删除前清理处分图片物理文件（与 student_delete/semester_delete 一致，防磁盘孤儿）
+    for key in ('image_notification', 'image_letter'):
+        for p in json.loads(getattr(d, key) or '[]'):
+            _safe_remove(os.path.join(BASE_DIR, 'static'), p)
     db.session.delete(d)
     db.session.commit()
     flash('处分记录已删除')
@@ -3156,13 +3186,19 @@ def violation_list():
 @login_required
 def violation_add():
     sid = request.form.get('student_id', type=int)
+    # v1.1.4：校验学生存在且属于当前学期（防 NOT NULL 500 与跨学期写入）
+    sem_id = get_current_semester_id()
+    stu = db.session.get(Student, sid) if sid else None
+    if not stu or (sem_id and stu.semester_id != sem_id):
+        flash('请选择当前学期的学生')
+        return redirect(url_for('violation_list'))
     d = date.today()
     try: d = datetime.strptime(request.form.get('date',''), '%Y-%m-%d').date()
     except Exception: pass
     rd = min(15, max(1, request.form.get('reflection_days', type=int, default=1)))
     v = ViolationRecord(student_id=sid, date=d, reason=request.form.get('reason',''),
                         reflection_days=rd, reflection_start=d, reflection_end=add_date(d, rd),
-                        notes=request.form.get('notes',''), semester_id=get_current_semester_id())
+                        notes=request.form.get('notes',''), semester_id=sem_id)
     db.session.add(v); db.session.commit()
     flash('违纪记录已添加'); return redirect(url_for('violation_list'))
 
@@ -3962,8 +3998,22 @@ def seat_swap():
     if not seat_id_1 or not seat_id_2:
         return jsonify({'ok': False, 'error': '参数不完整'})
 
+    # v1.1.4：统一 int 化并校验两个座位存在且属于当前学期（防跨学期污染）
+    try:
+        seat_id_1 = int(seat_id_1)
+        seat_id_2 = int(seat_id_2)
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': '参数无效'})
+
     if seat_id_1 == seat_id_2:
         return jsonify({'ok': False, 'error': '不能与自己交换'})
+
+    seat1 = db.session.get(Seat, seat_id_1)
+    seat2 = db.session.get(Seat, seat_id_2)
+    if not seat1 or not seat2:
+        return jsonify({'ok': False, 'error': '座位不存在'})
+    if seat1.semester_id != sem_id or seat2.semester_id != sem_id:
+        return jsonify({'ok': False, 'error': '座位不属于当前学期'})
 
     # 获取两个座位的当前安排
     a1 = SeatAssignment.query.filter_by(seat_id=seat_id_1, semester_id=sem_id).first()
@@ -5177,6 +5227,8 @@ def teaching_import(course_id):
 def teaching_student_delete(course_id, id):
     """删除任课科目下的某个学生"""
     cs = db.get_or_404(CourseStudent, id)
+    # v1.1.4：先删关联的 TeachingGrade，防孤儿数据
+    TeachingGrade.query.filter_by(course_student_id=id).delete()
     db.session.delete(cs)
     db.session.commit()
     flash('已删除该学生')
@@ -5212,6 +5264,10 @@ def teaching_delete_course(id):
     """删除科目及关联学生"""
     subject = db.get_or_404(Subject, id)
     name = subject.name
+    # v1.1.4：先删该科目 CourseStudent 关联的 TeachingGrade，防孤儿数据
+    cs_ids = [cs.id for cs in CourseStudent.query.filter_by(course_id=id).all()]
+    if cs_ids:
+        TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
     # 删除关联的CourseStudent
     CourseStudent.query.filter_by(course_id=id).delete()
     # 也清理成绩表中的该科目记录（H8：必须限定当前学期，防跨学期误删同名科目成绩）
@@ -5487,41 +5543,11 @@ def _backup_owner(fname):
 
 
 def _migrate_db_schema(db_path: str, from_version: str = ''):
-    """前向兼容：对旧版本的备份数据库执行 schema 迁移（ALTER TABLE 增加缺失列）"""
-    try:
-        import sqlite3
-        conn = sqlite3.connect(db_path)
-        c = conn.cursor()
-        # 获取已存在的列
-        existing = {row[1] for row in c.execute('PRAGMA table_info(student)').fetchall()}
-        # 需要迁移的列
-        cols_to_add = [
-            ('dormitory', 'VARCHAR(32)', ''),
-            ('special_family', 'VARCHAR(64)', ''),
-            ('special_family_note', 'TEXT', ''),
-            ('special_physical', 'VARCHAR(8)', ''),
-            ('special_physical_note', 'TEXT', ''),
-            ('remark', 'TEXT', ''),
-            ('status', 'VARCHAR(16)', 'active'),
-            ('withdrawn_reason', 'TEXT', ''),
-        ]
-        for col, typ, default in cols_to_add:
-            if col not in existing:
-                try:
-                    c.execute(f'ALTER TABLE student ADD COLUMN {col} {typ} DEFAULT "{default}"')
-                except Exception:
-                    pass
-        # subject 表
-        try:
-            existing_subj = {row[1] for row in c.execute('PRAGMA table_info(subject)').fetchall()}
-            if 'class_name' not in existing_subj:
-                c.execute('ALTER TABLE subject ADD COLUMN class_name VARCHAR(64) DEFAULT ""')
-        except Exception:
-            pass
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
+    """前向兼容：对旧版本的备份数据库执行 schema 迁移（ALTER TABLE 增加缺失列）。
+    v1.1.4：统一委托 _run_alter_migrations（完整迁移，覆盖 subject.source/
+    schedule_image.semester_id/teacher_schedule.courses_json/communication_record visit_* 等
+    全部历史新增列），修复旧 .cmb 备份恢复后缺列导致页面 500 的问题。"""
+    _run_alter_migrations(db_path)
 
 
 @app.route('/data')

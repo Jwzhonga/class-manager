@@ -146,7 +146,7 @@
                                     <i class="fas fa-undo-alt"></i> 恢复
                                 </button>
                                 {% endif %}
-                                <form method="post" action="{{ url_for('data_backup_delete', filename=b.name) }}" style="display:inline;" onsubmit="return confirm('确定删除备份文件「{{ b.name }}」？')">
+                                <form method="post" action="{{ url_for('data_backup_delete', filename=b.name) }}" style="display:inline;" onsubmit="return confirm({{ ('确定删除备份文件「' ~ b.name ~ '」？')|tojson|forceescape }})">
                                     <button type="submit" class="btn btn-sm btn-outline-danger" title="删除">
                                         <i class="fas fa-trash"></i> 删除
                                     </button>

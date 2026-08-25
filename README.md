@@ -52,7 +52,7 @@ python3 -c "from waitress import serve; from app import app; serve(app, host='0.
 
 ### 🐛 Bug 修复
 - **座位拖拽排座失效（重要）**：v1.1.1 XSS 加固将模板内嵌字符串改为 `|tojson` 后，其输出的双引号与 HTML 属性双引号冲突，导致 `ondragstart` 等内联事件属性被截断、JS 语法错误、拖拽完全无反应 → 属性内嵌处统一加 `|forceescape`。**同类问题一并修复**：学生删除确认、学期重命名、备份恢复、处分编辑、科目删除按钮（共 7 处模板）
-- **Windows 启动脚本跑不起来**：`启动_Windows.bat` 手写依赖列表缺失 `cryptography`（顶层 import 必崩）等包 → 改用 `pip install -r requirements.txt`（已补 `waitress`）；增加依赖预检、app.py 语法检查、启动后端口轮询验证与失败诊断提示
+- **Windows 启动脚本跑不起来**：①`启动_Windows.bat` 手写依赖列表缺失 `cryptography`（顶层 import 必崩）等包 → 改用 `pip install -r requirements.txt`；②**bat 文件 LF 行尾导致双击一闪而过**（cmd 解析多行括号块/标签出错）→ 转 CRLF + `.gitattributes` 强制 `*.bat/*.cmd` 用 CRLF；③`requirements.txt` 移除未引用的 matplotlib/pytesseract（安装慢易失败）、版本放宽兼容 Python 3.13+、pip 加 `--timeout 60`；④增加依赖预检、app.py 语法检查、启动后端口轮询验证与失败诊断提示
 
 ### 🔒 安全加固（deepseek-v4-pro 全量校验修复）
 - **上传附件免登录直出**（P1）：考勤图/处分图/班费凭据/沟通附件/课表图存于 `static/uploads/` 可被未登录者直接下载 → `/static/uploads/` 路径要求登录（CSS/JS 仍免登录）

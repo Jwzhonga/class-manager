@@ -300,7 +300,7 @@ def login_required(f):
 
 
 # 全局登录检查（白名单路由除外）
-PUBLIC_ROUTES = {'login', 'register', 'logout', 'static'}
+PUBLIC_ROUTES = {'login', 'register', 'logout', 'change_password', 'static'}
 
 @app.before_request
 def check_login():
@@ -1128,7 +1128,7 @@ def login():
             flash(f'欢迎回来，{user.username}')
             # v1.1.4：默认管理员弱口令提醒（默认密码 admin123 为用户要求保留，仅提示改密）
             if user.username == 'admin' and user.check_password('admin123'):
-                flash('⚠️ 您仍在使用默认管理员密码 admin123，请尽快修改（系统暂无改密入口，可联系管理员或新建账号使用）')
+                flash('⚠️ 您仍在使用默认管理员密码 admin123，请尽快点击左下角"修改密码"进行更改')
             return redirect(url_for('index'))
         _login_fail(client_ip)
         flash('用户名或密码错误')
@@ -1180,6 +1180,76 @@ def logout():
     session.clear()
     flash('已退出登录')
     return redirect(url_for('login'))
+
+
+# Pro 审查（2026-08-26）：用户名不存在时执行一次同等耗时哈希比对，抹平枚举时序差
+_DUMMY_HASH = generate_password_hash('dummy-pw', method='pbkdf2:sha256')
+
+
+@app.route('/change-password', methods=['GET', 'POST'])
+def change_password():
+    """修改密码 — 双模式：
+    - 未登录（登录页入口）：验证 用户名 + 当前密码，防用户名枚举，共用登录限流
+    - 已登录（侧边栏左下角入口）：验证当前密码，改密后清空会话强制重新登录
+    """
+    logged_in = 'user_id' in session
+
+    def _render(**extra):
+        ctx = {'logged_in': logged_in, 'username': session.get('username', '')}
+        ctx.update(extra)
+        return render_template('change_password.html', **ctx)
+
+    if request.method == 'POST':
+        client_ip = request.remote_addr or 'unknown'
+        # 与登录共用限流：防爆破当前密码（IP 级，5 次 / 5 分钟）
+        if _login_throttled(client_ip):
+            flash('尝试过于频繁，请 5 分钟后再试')
+            return _render()
+        old_pw = request.form.get('old_password', '')
+        new_pw = request.form.get('new_password', '')
+        confirm_pw = request.form.get('confirm_password', '')
+        if new_pw != confirm_pw:
+            flash('两次输入的新密码不一致')
+            return _render()
+        if len(new_pw) < 8:
+            flash('新密码至少8位')
+            return _render()
+        if not is_on_master_db():
+            switch_db(MASTER_DB_URI)
+        user = None
+        if logged_in:
+            user = db.session.get(MasterUser, session['user_id'])
+        else:
+            username = request.form.get('username', '').strip()
+            user = MasterUser.query.filter_by(username=username).first()
+        # Pro 审查建议：用户名不存在时也执行一次哈希比对，抹平时序侧信道（防用户名枚举）
+        if not user:
+            check_password_hash(_DUMMY_HASH, old_pw)
+            _login_fail(client_ip)
+            flash('用户名或当前密码错误')
+            return _render()
+        # 统一错误提示（不区分"密码错误"），防用户名枚举
+        if not user.check_password(old_pw):
+            _login_fail(client_ip)
+            flash('用户名或当前密码错误')
+            return _render()
+        if user.check_password(new_pw):
+            flash('新密码不能与当前密码相同')
+            return _render()
+        user.set_password(new_pw)
+        if not user.backup_key:
+            # H1：确保有独立备份密钥，改密不影响 .cmb 备份解密
+            user.backup_key = urlsafe_b64encode(os.urandom(32)).decode()
+        db.session.commit()
+        _login_ok(client_ip)
+        if logged_in:
+            # 改密后清空会话强制重新登录，使所有旧会话立即失效
+            session.clear()
+            flash('密码修改成功，请使用新密码重新登录')
+        else:
+            flash('密码修改成功，请使用新密码登录')
+        return redirect(url_for('login'))
+    return _render()
 
 
 @app.route('/semester/set', methods=['POST'])

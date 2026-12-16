@@ -6,7 +6,6 @@
 
 import os
 import io
-import csv
 import re
 import json
 import random
@@ -24,11 +23,10 @@ if os.path.exists(_fn_pkg):
     sys.path.insert(0, _fn_pkg)
 
 from flask import (Flask, render_template, request, redirect, url_for,
-                   flash, send_file, jsonify, session, Response, g)
+                   flash, send_file, jsonify, session, g)
 from flask_sqlalchemy import SQLAlchemy
 
 from werkzeug.security import generate_password_hash, check_password_hash
-from werkzeug.utils import secure_filename
 from functools import wraps
 from cryptography.fernet import Fernet
 from base64 import urlsafe_b64encode
@@ -154,6 +152,36 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 # 数据库切换锁：waitress 多线程下串行化"切换引擎+请求执行"，防止跨用户串库
 _db_lock = threading.RLock()
+
+
+def _upload_owned_by_current_user(rel):
+    """uploads 目录多用户共享：判断 rel（如 uploads/xxx.jpg）是否被当前用户业务库里的记录引用。"""
+    if not rel:
+        return False
+    rel = rel.replace('\\', '/')
+    name = os.path.basename(rel)
+    if not name:
+        return False
+    try:
+        if Attendance.query.filter(db.or_(Attendance.image_path == rel,
+                                          Attendance.image_path == name,
+                                          Attendance.image_path.like('%/' + name))).limit(1).count():
+            return True
+        if ClassFund.query.filter(db.or_(ClassFund.voucher == name,
+                                         ClassFund.voucher == rel)).limit(1).count():
+            return True
+        if CommunicationRecord.query.filter(CommunicationRecord.attachments.contains(name)).limit(1).count():
+            return True
+        if Discipline.query.filter(db.or_(Discipline.image_notification.contains(name),
+                                          Discipline.image_letter.contains(name))).limit(1).count():
+            return True
+        if ScheduleImage.query.filter(ScheduleImage.image_path.contains(name)).limit(1).count():
+            return True
+        if TeacherSchedule.query.filter(TeacherSchedule.image_path.contains(name)).limit(1).count():
+            return True
+    except Exception:
+        return False
+    return False
 
 
 def _safe_remove(base_dir, rel_path):
@@ -312,6 +340,17 @@ def check_login():
             if 'user_id' not in session:
                 flash('请先登录')
                 return redirect(url_for('login'))
+            # 多用户共享同一个 uploads 目录：校验该文件确实被当前用户自己的记录引用，
+            # 防止已登录的 A 账号凭 B 的附件 URL 直接下载（v1.1.6）
+            _db_lock.acquire()
+            g._db_lock_held = True
+            try:
+                switch_to_user_db(session['user_id'])
+                rel = request.path[len('/static/'):]
+                if not _upload_owned_by_current_user(rel):
+                    return '', 404
+            except Exception:
+                return '', 404
         return
     # 整个请求生命周期持有数据库切换锁（除静态资源外），
     # 确保多线程 waitress 下每个请求独占数据库引擎，杜绝跨用户串库
@@ -1368,12 +1407,13 @@ def student_batch_delete():
         flash('未选择学生')
         return redirect(url_for('student_list'))
     count = 0
+    sem_id = get_current_semester_id()
     action = request.form.get('action', 'delete')
     if action == 'withdraw':
         for sid in ids:
             s = db.session.get(Student, int(sid))
             reason = request.form.get(f'reason_{sid}', '').strip()
-            if s and s.status != 'withdrawn' and reason:
+            if s and s.semester_id == sem_id and s.status != 'withdrawn' and reason:
                 s.status = 'withdrawn'
                 s.withdrawn_reason = reason
                 db.session.add(s)
@@ -1383,7 +1423,7 @@ def student_batch_delete():
     else:
         for sid in ids:
             s = db.session.get(Student, int(sid))
-            if s:
+            if s and s.semester_id == sem_id:
                 # M6：清理该学生的物理图片文件
                 for d in Discipline.query.filter_by(student_id=s.id).all():
                     for key in ('image_notification', 'image_letter'):
@@ -1394,10 +1434,14 @@ def student_batch_delete():
                 Attendance.query.filter_by(student_id=s.id).delete()
                 Grade.query.filter_by(student_id=s.id).delete()
                 # v1.1.4：先删 CourseStudent 关联的 TeachingGrade，防孤儿数据
-                cs_ids = [cs.id for cs in CourseStudent.query.filter_by(name=s.name, semester_id=get_current_semester_id()).all()]
-                if cs_ids:
-                    TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
-                CourseStudent.query.filter_by(name=s.name, semester_id=get_current_semester_id()).delete()
+                # 任课名单只按姓名关联：同学期有同名学生时跳过，避免误伤
+                if Student.query.filter_by(semester_id=sem_id, name=s.name).count() <= 1:
+                    cs_ids = [cs.id for cs in CourseStudent.query.filter_by(name=s.name, semester_id=sem_id).all()]
+                    if cs_ids:
+                        TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
+                    CourseStudent.query.filter_by(name=s.name, semester_id=sem_id).delete()
+                else:
+                    flash(f'学期内存在同名学生，未按姓名清理「{s.name}」的任课管理记录')
                 TrainingRecord.query.filter_by(student_id=s.id).delete()
                 Discipline.query.filter_by(student_id=s.id).delete()
                 ViolationRecord.query.filter_by(student_id=s.id).delete()
@@ -1426,10 +1470,11 @@ def student_batch_withdraw():
         flash('未选择学生')
         return redirect(url_for('student_list'))
     count = 0
+    sem_id = get_current_semester_id()
     for sid in ids:
         s = db.session.get(Student, int(sid))
         reason = request.form.get(f'reason_{sid}', '').strip()
-        if s and s.status != 'withdrawn':
+        if s and s.semester_id == sem_id and s.status != 'withdrawn':
             s.status = 'withdrawn'
             s.withdrawn_reason = reason
             db.session.add(s)
@@ -1533,11 +1578,14 @@ def index():
     warn_students = []
     all_truancy = []
     all_students = get_semester_students()
+    tq = Attendance.query.filter_by(status='truant')
+    if sem_id:
+        tq = tq.filter_by(semester_id=sem_id)
+    truancy_by_sid = {}
+    for r in tq.all():
+        truancy_by_sid[r.student_id] = truancy_by_sid.get(r.student_id, 0) + popcount(r.period)
     for s in all_students:
-        q = Attendance.query.filter_by(student_id=s.id, status='truant')
-        if sem_id:
-            q = q.filter_by(semester_id=sem_id)
-        truant_count = sum(popcount(r.period) for r in q.all())
+        truant_count = truancy_by_sid.get(s.id, 0)
         if truant_count >= TRUANCY_WARN_HOURS:
             warn_students.append({
                 'name': s.name,
@@ -1782,6 +1830,9 @@ def student_add():
 @login_required
 def student_edit(id):
     student = db.get_or_404(Student, id)
+    if student.semester_id != get_current_semester_id():
+        flash('学生不属于当前学期')
+        return redirect(url_for('student_list'))
     if request.method == 'POST':
         student.name = request.form.get('name', '').strip()
         student.class_name = request.form.get('class_name', '')
@@ -1816,6 +1867,9 @@ def student_edit(id):
 @login_required
 def student_delete(id):
     student = db.get_or_404(Student, id)
+    if student.semester_id != get_current_semester_id():
+        flash('学生不属于当前学期')
+        return redirect(url_for('student_list'))
     name = student.name
     try:
         # M6/H13：先清理该学生的物理图片文件（处分图/考勤图），再删记录
@@ -1833,10 +1887,14 @@ def student_delete(id):
         ViolationRecord.query.filter_by(student_id=id).delete()
         SeatAssignment.query.filter_by(student_id=id).delete()
         # v1.1.4：先删 CourseStudent 关联的 TeachingGrade，防孤儿数据
-        cs_ids = [cs.id for cs in CourseStudent.query.filter_by(name=name, semester_id=get_current_semester_id()).all()]
-        if cs_ids:
-            TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
-        CourseStudent.query.filter_by(name=name, semester_id=get_current_semester_id()).delete()
+        # 任课名单只按姓名关联（无 student_id）：同学期有同名学生时不敢按名删，避免误伤
+        if Student.query.filter_by(semester_id=get_current_semester_id(), name=name).count() <= 1:
+            cs_ids = [cs.id for cs in CourseStudent.query.filter_by(name=name, semester_id=get_current_semester_id()).all()]
+            if cs_ids:
+                TeachingGrade.query.filter(TeachingGrade.course_student_id.in_(cs_ids)).delete(synchronize_session=False)
+            CourseStudent.query.filter_by(name=name, semester_id=get_current_semester_id()).delete()
+        else:
+            flash(f'学期内存在同名学生，未按姓名清理「{name}」的任课管理记录')
         # 沟通记录：先删附件文件再删记录
         for cr in CommunicationRecord.query.filter_by(student_id=id).all():
             communication_delete_files(cr.attachments)
@@ -2005,8 +2063,9 @@ def discipline_list():
 @app.route('/discipline/add', methods=['POST'])
 def discipline_add():
     student_id = request.form.get('student_id', type=int)
-    if not student_id or not db.session.get(Student, student_id):
-        flash('请选择学生')
+    _st = db.session.get(Student, student_id) if student_id else None
+    if not _st or _st.semester_id != get_current_semester_id():
+        flash('请选择当前学期的学生')
         return redirect(url_for('discipline_list'))
     try:
         incident_date = date.fromisoformat(request.form['incident_date'])
@@ -2903,11 +2962,10 @@ def communication_export_visit_xlsx():
 
 @app.route('/export/discipline')
 def export_discipline():
-    fmt = request.args.get('format', 'excel')
     filter_student = request.args.get('student', '').strip()
     filter_start = request.args.get('start', '')
     filter_end = request.args.get('end', '')
-    
+
     query = Discipline.query
     _sem_id = get_current_semester_id()
     if _sem_id:  # H10：导出限定当前学期，防混入其他学期
@@ -2919,80 +2977,16 @@ def export_discipline():
         try: query = query.filter(Discipline.incident_date <= date.fromisoformat(filter_end))
         except Exception: pass
     if filter_student:
-        qs = Student.query.filter(Student.name.contains(filter_student))
-        qs = qs.filter_by(semester_id=get_current_semester_id())
-        students = qs.all()
-        if students:
-            query = query.filter(Discipline.student_id.in_([s.id for s in students]))
-    
+        students = Student.query.filter(Student.name.contains(filter_student),
+                                        Student.semester_id == get_current_semester_id()).all()
+        if not students:
+            flash(f'未找到姓名包含「{filter_student}」的学生，导出为空表')
+            return _export_discipline_excel([])
+        query = query.filter(Discipline.student_id.in_([s.id for s in students]))
+
     records = query.order_by(Discipline.incident_date.desc()).all()
     
-    if fmt == 'pdf':
-        return _export_discipline_pdf(records)
-    else:
-        return _export_discipline_excel(records)
-
-
-def _export_discipline_pdf(records):
-    """处分PDF导出（含图片，每页最多2张）"""
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.units import mm
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Image as RLImage,
-                                    PageBreak, Table, TableStyle)
-    from reportlab.lib import colors
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    
-    chinese_font = 'Helvetica'
-    for fp in ['/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/STHeiti Light.ttc']:
-        if os.path.exists(fp):
-            try:
-                pdfmetrics.registerFont(TTFont('CnFont', fp)); chinese_font = 'CnFont'; break
-            except Exception: continue
-    
-    output = io.BytesIO()
-    doc = SimpleDocTemplate(output, pagesize=A4,
-                           topMargin=15*mm, bottomMargin=15*mm,
-                           leftMargin=15*mm, rightMargin=15*mm)
-    style = ParagraphStyle('N', fontName=chinese_font, fontSize=10, leading=14)
-    
-    elements = []
-    for r in records:
-        elements.append(Paragraph(
-            f'<b>{r.student.name}</b> {r.incident_date} | {r.location or "-"}<br/>'
-            f'事由：{r.reason}<br/>处分：{r.punishment} | 到期：{r.expiry_date or "无"}',
-            style))
-        elements.append(Spacer(1, 6))
-        
-        # 显示通知照片
-        if r.image_notification:
-            imgs = json.loads(r.image_notification)
-            for img_path in imgs[:2]:  # 每页最多2张
-                full = os.path.join(BASE_DIR, 'static', img_path)
-                if os.path.exists(full):
-                    try:
-                        elements.append(RLImage(full, width=400, height=300, kind='proportional'))
-                        elements.append(Spacer(1, 4))
-                    except Exception:
-                        elements.append(Paragraph(f'[图片]', style))
-        # 显示告知书照片
-        if r.image_letter:
-            imgs = json.loads(r.image_letter)
-            for img_path in imgs[:2]:
-                full = os.path.join(BASE_DIR, 'static', img_path)
-                if os.path.exists(full):
-                    try:
-                        elements.append(RLImage(full, width=400, height=300, kind='proportional'))
-                        elements.append(Spacer(1, 4))
-                    except Exception:
-                        elements.append(Paragraph(f'[图片]', style))
-        elements.append(PageBreak())
-    
-    doc.build(elements)
-    output.seek(0)
-    return send_file(output, mimetype='application/pdf', as_attachment=True,
-                    download_name=f'处分记录_{date.today().isoformat()}.pdf')
+    return _export_discipline_excel(records)
 
 
 def _export_discipline_excel(records):
@@ -3301,7 +3295,7 @@ def export_special_family():
     from openpyxl import Workbook, styles; import io
     sem_id=get_current_semester_id()
     all_students = get_semester_students()
-    students=[s for s in all_students if s.special_family]
+    students=[s for s in all_students if s.special_family and s.status != 'withdrawn']
     wb=Workbook();ws=wb.active;ws.title='特殊家庭台账'
     thin=styles.Side(style='thin');bd=styles.Border(left=thin,right=thin,top=thin,bottom=thin)
     hf=styles.Font(name='黑体',size=10,bold=True);df=styles.Font(name='宋体',size=10)
@@ -3332,8 +3326,9 @@ def export_special_family():
 def export_dormitory():
     from openpyxl import Workbook, styles; import io
     sem_id=get_current_semester_id()
-    students=Student.query.order_by(Student.dormitory,Student.name).all()
-    if sem_id: students=[s for s in students if s.semester_id==sem_id and s.dormitory]
+    # 与页面口径一致：当前学期在籍（非流失）且有宿舍号的学生
+    students=[s for s in get_semester_students() if s.status != 'withdrawn' and s.dormitory]
+    students.sort(key=lambda s: (s.dormitory or '', s.name or ''))
     wb=Workbook();ws=wb.active;ws.title='宿舍名单'
     thin=styles.Side(style='thin');bd=styles.Border(left=thin,right=thin,top=thin,bottom=thin)
     hf=styles.Font(name='黑体',size=11,bold=True);df=styles.Font(name='宋体',size=10)
@@ -3539,11 +3534,12 @@ def grades():
     data = []
     total_comp = 0
     sub_count = 0
+    gq = Grade.query.filter_by(subject=current_subject)
+    if sem_id:
+        gq = gq.filter_by(semester_id=sem_id)
+    grade_by_sid = {g.student_id: g for g in gq.all()}
     for s in students:
-        q = Grade.query.filter_by(student_id=s.id, subject=current_subject)
-        if sem_id:
-            q = q.filter_by(semester_id=sem_id)
-        g = q.first()
+        g = grade_by_sid.get(s.id)
         data.append({'student': s, 'grade': g})
         if g and g.comprehensive_score:
             total_comp += g.comprehensive_score
@@ -3562,10 +3558,15 @@ def grade_save():
     if subject not in get_subjects():
         flash('科目无效')
         return redirect(url_for('grades'))
-    
+    # 只允许保存「当前学期在册学生」的成绩（防跨学期 student id 污染）
+    sem_id = get_current_semester_id()
+    valid_ids = {s.id for s in get_semester_students()}
+
     for key, val in request.form.items():
         if key.startswith('perf_'):
             sid = int(key.split('_')[1])
+            if sid not in valid_ids:
+                continue
             perf = float(val or 0)
             hw = float(request.form.get(f'hw_{sid}', 0) or 0)
             notes = float(request.form.get(f'notes_{sid}', 0) or 0)
@@ -3692,17 +3693,13 @@ def training():
         q = q.filter_by(semester_id=sem_id)
     recent_records = q.order_by(TrainingRecord.created_at.desc()).limit(30).all()
 
-    # latest_map: {student_id_project_id: record}
+    # latest_map: {student_id_project_id: record} —— 一次取回该学期全部记录后在内存里取最新
     latest_map = {}
-    for s in students:
-        for p in projects:
-            rq = TrainingRecord.query.filter_by(student_id=s.id, project_id=p.id)
-            if sem_id:
-                rq = rq.filter_by(semester_id=sem_id)
-            record = rq.order_by(TrainingRecord.created_at.desc()).first()
-            if record:
-                key = f'{s.id}_{p.id}'
-                latest_map[key] = record
+    valid_keys = {f'{s.id}_{p.id}' for s in students for p in projects}
+    for r in q.order_by(TrainingRecord.created_at.desc(), TrainingRecord.id.desc()).all():
+        key = f'{r.student_id}_{r.project_id}'
+        if key in valid_keys and key not in latest_map:
+            latest_map[key] = r
 
     gq = TrainingGroup.query
     if sem_id:
@@ -3784,10 +3781,10 @@ def training_record_add():
             flash('参数错误')
             return redirect(url_for('training'))
         group = db.session.get(TrainingGroup, group_id)
-        if not group:
+        if not group or group.semester_id != sem_id:
             flash('分组不存在')
             return redirect(url_for('training'))
-        students = group.students.all()
+        students = [s for s in group.students.all() if s.semester_id == sem_id]
         if not students:
             flash('该分组没有成员')
             return redirect(url_for('training'))
@@ -3809,6 +3806,10 @@ def training_record_add():
             student_id = int(student_id)
         except (ValueError, TypeError):
             flash('请选择学生或分组')
+            return redirect(url_for('training'))
+        _st = db.session.get(Student, student_id)
+        if not _st or _st.semester_id != sem_id:
+            flash('请选择当前学期的学生')
             return redirect(url_for('training'))
         record = TrainingRecord(
             student_id=student_id, project_id=project_id, score=score,
@@ -3871,13 +3872,17 @@ def training_group_delete(id):
 @app.route('/training/groups/<int:id>/students', methods=['POST'])
 def training_group_students(id):
     group = db.get_or_404(TrainingGroup, id)
+    sem_id = get_current_semester_id()
+    if group.semester_id != sem_id:
+        flash('分组不属于当前学期')
+        return redirect(url_for('training_groups'))
     student_ids = request.form.getlist('student_ids')
     # 清空原有成员，重新添加
     group.students = []
     for sid in student_ids:
         try:
             s = db.session.get(Student, int(sid))
-            if s:
+            if s and s.semester_id == sem_id:
                 group.students.append(s)
         except (ValueError, TypeError):
             pass
@@ -3891,12 +3896,16 @@ def training_stats():
     sem_id = get_current_semester_id()
     projects = get_semester_projects()
     students = get_semester_students()
+    rq0 = TrainingRecord.query
+    if sem_id:
+        rq0 = rq0.filter_by(semester_id=sem_id)
+    all_records = rq0.all()
+    rec_by_sid = {}
+    for r in all_records:
+        rec_by_sid.setdefault(r.student_id, []).append(r)
     data = []
     for s in students:
-        rq = TrainingRecord.query.filter_by(student_id=s.id)
-        if sem_id:
-            rq = rq.filter_by(semester_id=sem_id)
-        records = rq.all()
+        records = rec_by_sid.get(s.id, [])
         project_stats = {}
         for p in projects:
             project_records = [r for r in records if r.project_id == p.id]
@@ -4536,6 +4545,10 @@ def schedule_parse_sheet():
     try:
         # H12：先解析（纯读取），成功后才清空旧课表，失败时原数据完好
         courses = parse_excel_schedule(file_path, sheet_name)
+        if not courses:
+            # 解析失败/选错 sheet 时绝不删旧课表（原实现拿空列表照样 delete，会清空整学期）
+            flash('未从该 sheet 解析到课程，已保留原课表（可换一个 sheet 重试）')
+            return redirect(url_for('schedule_view'))
         sem_id = get_current_semester_id()
         Schedule.query.filter_by(semester_id=sem_id).delete() if sem_id else None
         added = 0
@@ -4786,84 +4799,8 @@ def _export_excel_generic(headers, rows, filename):
                     as_attachment=True, download_name=filename, max_age=0)
 
 
-def _export_pdf_generic(title, headers, rows, filename):
-    """通用PDF导出（支持中文）"""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import (SimpleDocTemplate, Table, TableStyle,
-                                     Paragraph, Spacer, PageBreak)
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-
-    # 注册中文字体
-    chinese_font = None
-    for font_path in [
-        '/System/Library/Fonts/PingFang.ttc',  # macOS PingFang
-        '/System/Library/Fonts/STHeiti Light.ttc',
-        '/System/Library/Fonts/Helvetica.ttc',
-        '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',  # Linux
-        '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-    ]:
-        if os.path.exists(font_path):
-            try:
-                pdfmetrics.registerFont(TTFont('ChineseFont', font_path))
-                chinese_font = 'ChineseFont'
-                break
-            except Exception:
-                continue
-    
-    # 若找不到中文字体，fallback 到 Helvetica
-    font_name = chinese_font if chinese_font else 'Helvetica'
-    font_bold = chinese_font if chinese_font else 'Helvetica-Bold'
-
-    output = io.BytesIO()
-    doc = SimpleDocTemplate(output, pagesize=landscape(A4),
-                           topMargin=15*mm, bottomMargin=15*mm,
-                           leftMargin=10*mm, rightMargin=10*mm)
-
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle('Title2', parent=styles['Title'],
-                                 fontSize=16, leading=20, spaceAfter=10,
-                                 fontName=font_name)
-
-    elements = []
-    elements.append(Paragraph(title, title_style))
-    elements.append(Spacer(1, 10))
-
-    # 准备数据
-    table_data = [headers]
-    for row in rows:
-        table_data.append([str(v) if v is not None else '' for v in row])
-
-    col_count = len(headers)
-    page_width = landscape(A4)[0] - 20*mm
-    col_width = max(40, page_width / col_count)
-
-    table = Table(table_data, colWidths=[col_width] * col_count, repeatRows=1)
-    table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#4472C4')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTNAME', (0, 0), (-1, 0), font_bold),
-        ('FONTSIZE', (0, 0), (-1, 0), 9),
-        ('FONTSIZE', (0, 1), (-1, -1), 8),
-        ('FONTNAME', (0, 1), (-1, -1), font_name),
-        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F2F7FB')]),
-    ]))
-    elements.append(table)
-    doc.build(elements)
-    output.seek(0)
-    return send_file(output, mimetype='application/pdf',
-                    as_attachment=True, download_name=filename, max_age=0)
-
-
 @app.route('/export/attendance')
 def export_attendance():
-    fmt = request.args.get('format', 'excel')
     detail = request.args.get('detail', '')
     filter_student = request.args.get('student', '').strip()
     filter_start = request.args.get('start', '')
@@ -4918,76 +4855,11 @@ def export_attendance():
             images = len([r for r in records if r.image_path])
             rows.append([s.name, sick, personal, truant, late, total, reasons, images])
 
-    if fmt == 'pdf':
-        if detail:
-            # 带图片的PDF导出
-            buf = _export_attendance_detail_pdf(rows, headers)
-        else:
-            buf = _export_pdf_generic('考勤统计报表', headers, rows, '考勤统计.pdf')
+    if detail:
+        buf = _export_attendance_detail_excel(rows, headers)
     else:
-        if detail:
-            buf = _export_attendance_detail_excel(rows, headers)
-        else:
-            buf = _export_excel_generic(headers, rows, '考勤统计.xlsx')
+        buf = _export_excel_generic(headers, rows, '考勤统计.xlsx')
     return buf
-
-
-def _export_attendance_detail_pdf(rows, headers):
-    """考勤明细PDF导出（含图片，每页最多2张）"""
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.units import mm
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Image as RLImage,
-                                    Table, TableStyle, PageBreak)
-    from reportlab.lib import colors
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    
-    chinese_font = 'Helvetica'
-    for fp in ['/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/STHeiti Light.ttc']:
-        if os.path.exists(fp):
-            try:
-                pdfmetrics.registerFont(TTFont('CnFont', fp))
-                chinese_font = 'CnFont'
-                break
-            except Exception:
-                continue
-    
-    output = io.BytesIO()
-    doc = SimpleDocTemplate(output, pagesize=A4,
-                           topMargin=15*mm, bottomMargin=15*mm,
-                           leftMargin=15*mm, rightMargin=15*mm)
-    
-    style = ParagraphStyle('N', fontName=chinese_font, fontSize=10, leading=14)
-    
-    elements = []
-    img_count = 0
-    for row in rows:
-        date_str, name, status, reason, course, period, img_path = row[:7]
-        elements.append(Paragraph(
-            f'<b>{date_str}</b> {name} | {status} | {course or "-"} 课时{period} | {reason or ""}',
-            style))
-        elements.append(Spacer(1, 4))
-        
-        if img_path:
-            full_path = os.path.join(BASE_DIR, 'static', img_path)
-            if os.path.exists(full_path):
-                try:
-                    img = RLImage(full_path, width=400, height=300, kind='proportional')
-                    elements.append(img)
-                    img_count += 1
-                except Exception:
-                    elements.append(Paragraph(f'[图片: {img_path}]', style))
-            elements.append(Spacer(1, 4))
-        
-        if img_count >= 2:
-            elements.append(PageBreak())
-            img_count = 0
-    
-    doc.build(elements)
-    output.seek(0)
-    return send_file(output, mimetype='application/pdf', as_attachment=True,
-                    download_name=f'考勤明细_{date.today().isoformat()}.pdf')
 
 
 def _export_attendance_detail_excel(rows, headers):
@@ -5042,7 +4914,6 @@ def _export_attendance_detail_excel(rows, headers):
 
 @app.route('/export/grades')
 def export_grades():
-    fmt = request.args.get('format', 'excel')
     subject = request.args.get('subject', '')
     current_subject = subject if subject else request.form.get('subject', '')
     subjects = get_subjects()
@@ -5091,8 +4962,10 @@ def export_grades():
         c.font = header_font; c.fill = header_fill; c.alignment = center; c.border = thin
     
     # 数据行
+    _exp_grades = {g.student_id: g for g in Grade.query.filter_by(
+        subject=current_subject, semester_id=get_current_semester_id()).all()}
     for ri, s in enumerate(students, 5):
-        g = Grade.query.filter_by(student_id=s.id, subject=current_subject, semester_id=get_current_semester_id()).first()
+        g = _exp_grades.get(s.id)
         ws.cell(row=ri, column=1, value=ri-4).font = normal_font
         ws.cell(row=ri, column=1).alignment = center
         ws.cell(row=ri, column=1).border = thin
@@ -5113,20 +4986,6 @@ def export_grades():
     
     buf = io.BytesIO(); wb.save(buf); buf.seek(0)
     
-    if fmt == 'pdf':
-        def _g(sid):
-            # H10：PDF 分支同样限定当前学期
-            g = Grade.query.filter_by(student_id=sid, subject=current_subject, semester_id=get_current_semester_id()).first()
-            return g
-        buf = _export_pdf_generic(f'{current_subject}综合评价', score_headers,
-                                 [[ri-4, s.name,
-                                   (_g(s.id).performance_score if _g(s.id) else 0),
-                                   (_g(s.id).homework_score if _g(s.id) else 0),
-                                   (_g(s.id).notes_score if _g(s.id) else 0),
-                                   (_g(s.id).exam_score if _g(s.id) else 0),
-                                   (_g(s.id).comprehensive_score if _g(s.id) else '')]
-                                  for ri, s in enumerate(students, 5)], f'{current_subject}_评价.pdf')
-    
     return send_file(buf, as_attachment=True, download_name=f'{current_subject}_综合评价_{date.today().isoformat()}.xlsx')
 
 
@@ -5142,17 +5001,13 @@ def teaching():
     if sem_id:
         q = q.filter_by(semester_id=sem_id)
     subjects = q.order_by(Subject.id).all()
-    # 每个科目统计学生人数
-    subject_data = []
-    for sub in subjects:
-        count_q = CourseStudent.query.filter_by(course_id=sub.id)
-        if sem_id:
-            count_q = count_q.filter_by(semester_id=sem_id)
-        student_count = count_q.count()
-        subject_data.append({
-            'subject': sub,
-            'student_count': student_count
-        })
+    # 每个科目统计学生人数（一次分组聚合，不逐个科目 count）
+    from sqlalchemy import func as _sqlfunc
+    cq = db.session.query(CourseStudent.course_id, _sqlfunc.count(CourseStudent.id))
+    if sem_id:
+        cq = cq.filter(CourseStudent.semester_id == sem_id)
+    counts = dict(cq.group_by(CourseStudent.course_id).all())
+    subject_data = [{'subject': sub, 'student_count': counts.get(sub.id, 0)} for sub in subjects]
     return render_template('teaching.html', subject_data=subject_data)
 
 
@@ -5167,10 +5022,9 @@ def teaching_students(course_id):
         q = q.filter_by(semester_id=sem_id)
     students = q.order_by(CourseStudent.id).all()
     # 查询每个学生的成绩（从独立的 TeachingGrade 表，不操作主 Student/Grade）
-    grade_data = {}
-    for cs in students:
-        g = TeachingGrade.query.filter_by(course_student_id=cs.id, course_id=course_id, semester_id=sem_id).first()
-        grade_data[cs.id] = {'grade': g}
+    tgs = TeachingGrade.query.filter_by(course_id=course_id, semester_id=sem_id).all()
+    tg_by_cs = {g.course_student_id: g for g in tgs}
+    grade_data = {cs.id: {'grade': tg_by_cs.get(cs.id)} for cs in students}
     return render_template('teaching.html', subject=subject, students=students, grade_data=grade_data)
 
 
@@ -5180,19 +5034,22 @@ def teaching_grades_save(course_id):
     """保存任课科目下所有学生的成绩（独立 TeachingGrade 表，不操作主 Student/Grade）"""
     sem_id = get_current_semester_id()
     subject = db.get_or_404(Subject, course_id)
+    if subject.semester_id != sem_id:
+        flash('科目不属于当前学期')
+        return redirect(url_for('teaching'))
     for key, val in request.form.items():
         if key.startswith('perf_'):
             cs_id = int(key.split('_')[1])
             cs = db.session.get(CourseStudent, cs_id)
-            if not cs:
-                continue
+            if not cs or cs.course_id != course_id or cs.semester_id != sem_id:
+                continue  # 只接受本课程、本学期自己的学生（防跨课/跨学期写入）
             perf = float(val or 0)
             hw = float(request.form.get(f'hw_{cs_id}', 0) or 0)
             notes = float(request.form.get(f'notes_{cs_id}', 0) or 0)
             exam = float(request.form.get(f'exam_{cs_id}', 0) or 0)
-            if perf == 0 and hw == 0 and notes == 0 and exam == 0:
-                continue
             g = TeachingGrade.query.filter_by(course_student_id=cs_id, course_id=course_id, semester_id=sem_id).first()
+            if perf == 0 and hw == 0 and notes == 0 and exam == 0 and not g:
+                continue  # 全 0 且无记录 → 不新建空行；已有记录则允许清零
             if not g:
                 g = TeachingGrade(course_student_id=cs_id, course_id=course_id, semester_id=sem_id)
                 db.session.add(g)
@@ -5386,7 +5243,6 @@ def subject_delete(id):
 
 @app.route('/export/training')
 def export_training():
-    fmt = request.args.get('format', 'excel')
     projects = get_semester_projects()
     students = get_semester_students()
 
@@ -5397,8 +5253,11 @@ def export_training():
     headers.append('总项目数')
 
     rows = []
+    _exp_recs = {}
+    for r in TrainingRecord.query.filter_by(semester_id=get_current_semester_id()).all():
+        _exp_recs.setdefault(r.student_id, []).append(r)
     for s in students:
-        records = TrainingRecord.query.filter_by(student_id=s.id, semester_id=get_current_semester_id()).all()
+        records = _exp_recs.get(s.id, [])
         row = [s.name, s.student_id]
         total_projects = 0
         for p in projects:
@@ -5414,14 +5273,11 @@ def export_training():
         row.append(total_projects)
         rows.append(row)
 
-    if fmt == 'pdf':
-        return _export_pdf_generic('实训统计报表', headers, rows, '实训统计.pdf')
     return _export_excel_generic(headers, rows, '实训统计.xlsx')
 
 
 @app.route('/export/schedule')
 def export_schedule():
-    fmt = request.args.get('format', 'excel')
     headers = ['节次', '周一', '周二', '周三', '周四', '周五']
     rows = []
     schedule_data = get_semester_schedule()
@@ -5445,8 +5301,6 @@ def export_schedule():
                 row.append('')
         rows.append(row)
 
-    if fmt == 'pdf':
-        return _export_pdf_generic('班级课表', headers, rows, '班级课表.pdf')
     return _export_excel_generic(headers, rows, '班级课表.xlsx')
 
 
